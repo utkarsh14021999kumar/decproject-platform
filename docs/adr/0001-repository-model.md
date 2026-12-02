@@ -5,7 +5,7 @@
 Infrastructure, application code and deployed state change at different speeds and need different approvers.
 ## Decision
 Three repositories under GitHub owner utkarsh14021999kumar (id 184352890):
-- decproject-platform (private): Terraform, pipelines, policies, ADRs, runbooks.
+- decproject-platform (public - free-plan rulesets need public repos; no secrets, state or tfvars are ever committed): Terraform, pipelines, policies, ADRs, runbooks.
 - decproject-boutique (public): Online Boutique v0.10.7 source and CI (public for SonarCloud free tier).
 - decproject-gitops (public): Kustomize desired state for DEV; no secrets.
 Names: lowercase kebab-case, prefix "decproject-".
