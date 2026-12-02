@@ -13,3 +13,9 @@ Names: lowercase kebab-case, prefix "decproject-".
 Monorepo (rejected: one blast radius, mixed approvals). Two repos (rejected: deployments hidden in code changes).
 ## Consequences
 Cross-repo automation needs scoped identities (image pusher, promotion bot). Clear audit trail per concern.
+## Repository IDs (used for Workload Identity Federation trust, ADR-0006)
+| Repository | ID |
+|---|---|
+| decproject-platform | 1480092326 |
+| decproject-boutique | 1480119581 |
+| decproject-gitops | 1480119668 |

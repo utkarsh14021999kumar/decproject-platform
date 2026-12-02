@@ -9,3 +9,5 @@
 | 2026-12-02 | Lab state file deleted while bucket existed (orphaned resource) | Deviation (instruction error) | Fixed by import + destroy; rule: never delete state that tracks a real resource |
 | 2026-12-02 | Budget decproject-safety-temp (if created in console) | Temporary safety net | Replaced by Terraform budget in Module 1.5 |
 | 2026-12-02 | decproject-platform repo settings (merge rules, labels, milestone, ruleset) set via gh api; repo made public (ADR-0001) | Bootstrap exception 2 | To be imported into Terraform (GitHub provider) in Module 1.5 |
+| 2026-12-02 | decproject-boutique and decproject-gitops created (public, empty) | Bootstrap exception 2 | Content arrives via PRs in Phase 2 |
+| 2026-12-02 | Fine-grained token decproject-engineer-2026-12 (3 DecProject repos, 90 days) replaces broad gh login | Access change | Rotation tracked; old tokens reviewed later |

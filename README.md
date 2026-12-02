@@ -1,13 +1,11 @@
-# DecProject
+# DecProject - platform repository
 
-A fresh cloud and DevOps engineering project.
+Enterprise-style GCP DevOps/DevSecOps platform (learning project), built with Terraform and GitHub Actions.
 
-## GCP Configuration
+| Item | Value |
+|---|---|
+| GCP project | decproject-uk-1201 (asia-south1 / asia-south1-a) |
+| Repositories | decproject-platform (this), decproject-boutique, decproject-gitops |
+| Change flow | ticket -> branch -> PR -> checks -> squash merge -> pipeline (ADR-0002) |
 
-- Project: decproject-uk-1201
-- Region: asia-south1
-- Zone: asia-south1-a
-
-## Repository
-
-GitHub: utkarsh14021999kumar/decproject
+Start with [docs/adr](docs/adr/README.md).
