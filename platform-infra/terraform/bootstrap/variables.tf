@@ -28,3 +28,7 @@ variable "repo_ids" {
     gitops   = "1480119668"
   }
 }
+variable "temp_budget_id" {
+  description = "ID of the temporary console budget (Module 1.0) - imported in stage 2, destroyed in stage 3"
+  type        = string
+}
