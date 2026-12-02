@@ -1,0 +1,21 @@
+# Terraform - never commit
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+# variable files may contain sensitive values
+*.tfvars
+*.tfvars.json
+# keys and secrets - never commit
+*.pem
+*.key
+*credentials*.json
+# local scratch
+.work/
+.DS_Store
+# NOTE: .terraform.lock.hcl IS committed (pins provider versions)
