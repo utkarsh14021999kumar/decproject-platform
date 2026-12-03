@@ -44,7 +44,7 @@ jobs:
           create_credentials_file: false
       - name: "Assert denied"
         run: |
-          [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: deployer denied without env dev" || { echo "FAIL: deployer allowed"; exit 1; }
+          if [ "${{ steps.auth.outcome }}" = "failure" ]; then echo "PASS: deployer denied without env dev"; else echo "FAIL: deployer allowed"; exit 1; fi
 
   deny-pusher-wrong-repo:
     name: "4 pusher SA from platform repo: denied"
@@ -60,7 +60,7 @@ jobs:
           create_credentials_file: false
       - name: "Assert denied"
         run: |
-          [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: pusher denied from platform repo" || { echo "FAIL: pusher allowed"; exit 1; }
+          if [ "${{ steps.auth.outcome }}" = "failure" ]; then echo "PASS: pusher denied from platform repo"; else echo "FAIL: pusher allowed"; exit 1; fi
 
   deployer-identity:
     name: "5-6 deployer SA in env dev: write allowed, out-of-scope grant denied"

@@ -1,0 +1,93 @@
+{
+    "failed_checks": [
+        {
+            "file": "/bootstrap/iam.tf",
+            "findings": [
+                {
+                    "resource": "google_project_iam_member.deployer[\"roles/iam.serviceAccountAdmin\"]",
+                    "check_ids": [
+                        "CKV_GCP_49"
+                    ]
+                },
+                {
+                    "resource": "google_project_iam_member.plan[\"roles/viewer\"]",
+                    "check_ids": [
+                        "CKV_GCP_117"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/bootstrap/state.tf",
+            "findings": [
+                {
+                    "resource": "google_storage_bucket.tfstate",
+                    "check_ids": [
+                        "CKV_GCP_62"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/bootstrap/wif.tf",
+            "findings": [
+                {
+                    "resource": "google_iam_workload_identity_pool_provider.github",
+                    "check_ids": [
+                        "CKV_GCP_125"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/environments/dev/gke.tf",
+            "findings": [
+                {
+                    "resource": "gke",
+                    "check_ids": [
+                        "CKV_TF_1"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/environments/dev/network.tf",
+            "findings": [
+                {
+                    "resource": "cloud_router",
+                    "check_ids": [
+                        "CKV_TF_1"
+                    ]
+                },
+                {
+                    "resource": "network",
+                    "check_ids": [
+                        "CKV_TF_1"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/environments/dev/registry.tf",
+            "findings": [
+                {
+                    "resource": "registry",
+                    "check_ids": [
+                        "CKV_TF_1"
+                    ]
+                }
+            ]
+        },
+        {
+            "file": "/github/repository.tf",
+            "findings": [
+                {
+                    "resource": "github_repository.platform",
+                    "check_ids": [
+                        "CKV_GIT_1"
+                    ]
+                }
+            ]
+        }
+    ]
+}
