@@ -1,0 +1,177 @@
+name: terraform-apply-dev
+# Module 1.9: deploy DEV from main only (ADR-0011).
+#   1 Plan   - dec-tf-plan (read-only, no state lock) publishes the change set + fingerprint for review
+#   2 Apply  - environment "dev" (one approval); dec-tf-deployer re-plans with the state lock, must match
+#              the reviewed fingerprint exactly, then applies that saved plan
+#   3 Verify - dec-tf-plan checks the result independently (read-only)
+# The binary plan file is never uploaded: this repository is public.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "platform-infra/terraform/environments/dev/**"
+      - ".github/workflows/terraform-apply-dev.yml"
+      - ".github/scripts/tf-fingerprint.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One DEV change at a time; a running apply is never cancelled.
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.1"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_DIR: platform-infra/terraform/environments/dev
+  CLUSTER: dec-dev-gke
+  ZONE: asia-south1-a
+
+jobs:
+  plan:
+    name: "1 Plan DEV (dec-tf-plan, read-only)"
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      fingerprint: ${{ steps.plan.outputs.fingerprint }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Authenticate via WIF as the read-only plan identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - name: terraform init (GCS backend, committed lock file)
+        run: terraform -chdir="$TF_DIR" init -lockfile=readonly -input=false -no-color
+      - name: terraform plan (no state lock) and change-set fingerprint
+        id: plan
+        run: |
+          set -euo pipefail
+          rc=0
+          terraform -chdir="$TF_DIR" plan -lock=false -input=false -no-color -detailed-exitcode -out=tfplan > plan.log 2>&1 || rc=$?
+          cat plan.log
+          case "$rc" in
+            0) CH=false ;;
+            2) CH=true ;;
+            *) echo "::error::terraform plan failed (exit $rc)"; exit 1 ;;
+          esac
+          terraform -chdir="$TF_DIR" show -no-color tfplan > plan.txt
+          FP=$(bash .github/scripts/tf-fingerprint.sh "$TF_DIR" tfplan changeset.json)
+          { echo "changes=$CH"; echo "fingerprint=$FP"; } >> "$GITHUB_OUTPUT"
+          {
+            echo "### DEV plan for commit ${GITHUB_SHA:0:7}"
+            echo "Identity: dec-tf-plan (read-only) - state lock not taken"
+            echo
+            echo "**$(grep -E '^Plan:|^No changes' plan.txt | head -1 || true)**"
+            if grep -qE 'will be destroyed|must be replaced' plan.txt; then echo; echo "> WARNING: this plan destroys or replaces resources - review carefully"; fi
+            echo
+            echo "Change-set fingerprint: \`$FP\`"
+            echo
+            echo '```'
+            jq -r '.[] | "\(.actions | join(",")) \(.address)"' changeset.json
+            echo '```'
+            echo "Full text plan (sensitive values masked): artifact tfplan-dev-main-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload text plan and change set (never the binary plan - public repo)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-dev-main-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            plan.txt
+            changeset.json
+          retention-days: 5
+
+  apply:
+    name: "2 Apply DEV (dec-tf-deployer, approved)"
+    needs: plan
+    if: needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Authenticate via WIF as the deployer (environment dev only)
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+      - name: terraform init (GCS backend, committed lock file)
+        run: terraform -chdir="$TF_DIR" init -lockfile=readonly -input=false -no-color
+      - name: Re-plan with the state lock and match the reviewed change set
+        env:
+          REVIEWED: ${{ needs.plan.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          terraform -chdir="$TF_DIR" plan -input=false -no-color -out=tfplan > plan.log 2>&1 || { cat plan.log; exit 1; }
+          grep -E '^Plan:|^No changes' plan.log || true
+          FP=$(bash .github/scripts/tf-fingerprint.sh "$TF_DIR" tfplan changeset.json)
+          echo "reviewed fingerprint: $REVIEWED"
+          echo "deployer fingerprint: $FP"
+          if [ "$FP" != "$REVIEWED" ]; then
+            echo "::error::Change set differs from the reviewed plan (state or infrastructure changed after review). Nothing applied. Run the workflow again and review the new plan."
+            jq -r '.[] | "\(.actions | join(",")) \(.address)"' changeset.json
+            exit 1
+          fi
+          echo "MATCH: applying exactly the reviewed change set"
+      - name: terraform apply (the verified saved plan only)
+        run: terraform -chdir="$TF_DIR" apply -input=false -no-color tfplan
+      - name: Outputs to job summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### DEV applied - commit ${GITHUB_SHA:0:7}"
+            echo '```'
+            terraform -chdir="$TF_DIR" output -no-color
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: "3 Verify DEV (dec-tf-plan, read-only)"
+    needs: apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Authenticate via WIF as the read-only plan identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Cluster RUNNING, node pools RUNNING, registry present
+        env:
+          PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION }}
+        run: |
+          set -euo pipefail
+          S=$(gcloud container clusters describe "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format='value(status)')
+          echo "cluster $CLUSTER: $S"
+          if [ "$S" != "RUNNING" ]; then echo "::error::cluster not RUNNING"; exit 1; fi
+          gcloud container node-pools list --cluster "$CLUSTER" --zone "$ZONE" --project "$PROJECT" \
+            --format='table(name,status,config.machineType,config.spot,autoscaling.minNodeCount,autoscaling.maxNodeCount)'
+          BAD=$(gcloud container node-pools list --cluster "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format='value(status)' | grep -vc '^RUNNING$' || true)
+          if [ "$BAD" != "0" ]; then echo "::error::$BAD node pool(s) not RUNNING"; exit 1; fi
+          gcloud artifacts repositories describe dec-dev-docker --location "$REGION" --project "$PROJECT" --format='value(name)'
+          echo "PASS: DEV verified"
