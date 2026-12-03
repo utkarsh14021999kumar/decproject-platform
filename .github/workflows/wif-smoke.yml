@@ -1,0 +1,86 @@
+name: wif-smoke
+# Keyless GitHub -> GCP trust test (Module 1.6). Manual trigger only.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  PROJECT: ${{ vars.GCP_PROJECT_ID }}
+
+jobs:
+  plan-identity:
+    name: "1-2 plan SA: read allowed, write denied"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: "Test 1 - read state (must succeed)"
+        run: gcloud storage ls "gs://$BUCKET/bootstrap/"
+      - name: "Test 2 - write state (must be denied)"
+        run: |
+          if echo smoke | gcloud storage cp - "gs://$BUCKET/smoke/plan-write.txt" 2>err.txt; then
+            echo "FAIL: plan SA could write state"; exit 1
+          fi
+          grep -iE "403|denied|forbidden" err.txt && echo "PASS: write denied"
+
+  deny-deployer-no-env:
+    name: "3 deployer SA without env dev: denied"
+    runs-on: ubuntu-latest
+    steps:
+      - id: auth
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+          token_format: access_token
+      - name: "Assert denied"
+        run: |
+          [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: deployer denied without env dev" || { echo "FAIL: deployer allowed"; exit 1; }
+
+  deny-pusher-wrong-repo:
+    name: "4 pusher SA from platform repo: denied"
+    runs-on: ubuntu-latest
+    steps:
+      - id: auth
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: dec-ci-image-pusher@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+          token_format: access_token
+      - name: "Assert denied"
+        run: |
+          [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: pusher denied from platform repo" || { echo "FAIL: pusher allowed"; exit 1; }
+
+  deployer-identity:
+    name: "5-6 deployer SA in env dev: write allowed, out-of-scope grant denied"
+    needs: [plan-identity, deny-deployer-no-env, deny-pusher-wrong-repo]
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: "Test 5 - write and remove a state-bucket object (must succeed)"
+        run: |
+          echo "smoke $GITHUB_RUN_ID" | gcloud storage cp - "gs://$BUCKET/smoke/deployer-ok.txt"
+          gcloud storage rm "gs://$BUCKET/smoke/deployer-ok.txt"
+          echo "PASS: deployer can write state"
+      - name: "Test 6 - grant a role outside the condition (must be denied)"
+        run: |
+          M="serviceAccount:dec-ci-image-pusher@$PROJECT.iam.gserviceaccount.com"
+          if gcloud projects add-iam-policy-binding "$PROJECT" --member="$M" --role=roles/browser --condition=None >/dev/null 2>err.txt; then
+            gcloud projects remove-iam-policy-binding "$PROJECT" --member="$M" --role=roles/browser --condition=None >/dev/null
+            echo "FAIL: deployer granted roles/browser (removed again)"; exit 1
+          fi
+          grep -iE "403|denied|permission" err.txt && echo "PASS: out-of-scope grant denied"
