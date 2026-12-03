@@ -16,11 +16,11 @@ jobs:
     name: "1-2 plan SA: read allowed, write denied"
     runs-on: ubuntu-latest
     steps:
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_PLAN_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: "Test 1 - read state (must succeed)"
         run: gcloud storage ls "gs://$BUCKET/bootstrap/"
       - name: "Test 2 - write state (must be denied)"
@@ -36,11 +36,12 @@ jobs:
     steps:
       - id: auth
         continue-on-error: true
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
           token_format: access_token
+          create_credentials_file: false
       - name: "Assert denied"
         run: |
           [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: deployer denied without env dev" || { echo "FAIL: deployer allowed"; exit 1; }
@@ -51,11 +52,12 @@ jobs:
     steps:
       - id: auth
         continue-on-error: true
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: dec-ci-image-pusher@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
           token_format: access_token
+          create_credentials_file: false
       - name: "Assert denied"
         run: |
           [ "${{ steps.auth.outcome }}" = "failure" ] && echo "PASS: pusher denied from platform repo" || { echo "FAIL: pusher allowed"; exit 1; }
@@ -66,11 +68,11 @@ jobs:
     runs-on: ubuntu-latest
     environment: dev
     steps:
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: "Test 5 - write and remove a state-bucket object (must succeed)"
         run: |
           echo "smoke $GITHUB_RUN_ID" | gcloud storage cp - "gs://$BUCKET/smoke/deployer-ok.txt"
