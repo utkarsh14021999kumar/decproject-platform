@@ -24,5 +24,20 @@ resource "github_repository_ruleset" "protect_main" {
       require_last_push_approval        = false
       required_review_thread_resolution = true
     }
+    required_status_checks {
+      strict_required_status_checks_policy = false
+      required_check {
+        context        = "Lint (actionlint, fmt, validate, TFLint)"
+        integration_id = 15368 # GitHub Actions
+      }
+      required_check {
+        context        = "Security scan (Checkov, Gitleaks)"
+        integration_id = 15368 # GitHub Actions
+      }
+      required_check {
+        context        = "Plan DEV (read-only identity)"
+        integration_id = 15368 # GitHub Actions
+      }
+    }
   }
 }
