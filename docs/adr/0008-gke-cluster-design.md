@@ -11,3 +11,9 @@ Node pools from day one:
 lifecycle ignore_changes = [initial_node_count] so pause/resume never replaces pools.
 ## Consequences
 About 8 vCPUs when running; quota is checked in Phase 2 pre-flight.
+## Amendment 1 (2026-12-03, #13) - implementation details
+- Network policy is enforced by GKE Dataplane V2 (datapath ADVANCED_DATAPATH) instead of Calico.
+- Control plane: private endpoint + IAM-controlled DNS endpoint (external traffic allowed, IAM-gated),
+  no authorized CIDRs; control-plane range 172.16.0.0/28; maintenance window daily 20:30 UTC (02:00 IST).
+- App pool taint workload=app:NoSchedule; application manifests need the matching toleration (Phase 2).
+- Node pool initial_node_count is ignored by the module itself (lifecycle), so pause/resume never replaces pools.
