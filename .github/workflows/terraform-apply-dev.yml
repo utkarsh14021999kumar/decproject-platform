@@ -204,7 +204,10 @@ jobs:
           check "Spot pool with taint"  "$(jq '[.[] | select((.config.spot // false) and ([.config.taints[]? | .key] | index("workload")))] | length' <<<"$NP")" 1
           VM=$(gcloud compute instances list --project "$PROJECT" --filter="labels.goog-k8s-cluster-name=$CLUSTER" --format=json)
           jq -r '.[] | "      node VM \(.name): \(.status) \(.machineType | split("/") | last) \(.scheduling.provisioningModel // "STANDARD")"' <<<"$VM"
-          check "node VMs RUNNING (>=2)" "$(jq '([.[] | select(.status == "RUNNING")] | length) >= 2' <<<"$VM")" true
+          PAUSED=$(sed -n 's/^ *dev_paused *= *\(true\|false\).*/\1/p' "$TF_DIR/power-switch.tf" 2>/dev/null || true)
+          if [ "$PAUSED" = "true" ]; then WANT=0; else WANT=2; fi
+          echo "      power switch: dev_paused=${PAUSED:-false} -> expecting $WANT node VM(s)"
+          check "node VMs RUNNING"      "$(jq '[.[] | select(.status == "RUNNING")] | length' <<<"$VM")" "$WANT"
           R=$(gcloud artifacts repositories describe "$REGISTRY" --location "$REGION" --project "$PROJECT" --format=json)
           check "registry format"       "$(jq -r '.format' <<<"$R")" DOCKER
           check "immutable tags"        "$(jq -r '.dockerConfig.immutableTags // false' <<<"$R")" true

@@ -35,13 +35,12 @@ module "gke" {
   grant_registry_access    = false # reader granted on the one repository (registry.tf)
   cluster_resource_labels  = { component = "gke" }
 
+  # Pool size comes from the DEV power switch (power-switch.tf / power.tf, ADR-0008 Amendment 2).
   node_pools = [
-    {
+    merge({
       name               = "${local.name}-system-pool"
       machine_type       = "e2-medium"
       node_locations     = var.zone
-      min_count          = 1
-      max_count          = 2
       initial_node_count = 1
       disk_size_gb       = 50
       disk_type          = "pd-balanced"
@@ -49,13 +48,11 @@ module "gke" {
       auto_repair        = true
       auto_upgrade       = true
       spot               = false
-    },
-    {
+    }, local.pool_size),
+    merge({
       name               = "${local.name}-app-pool"
       machine_type       = "e2-standard-2"
       node_locations     = var.zone
-      min_count          = 1
-      max_count          = 2
       initial_node_count = 1
       disk_size_gb       = 50
       disk_type          = "pd-balanced"
@@ -63,7 +60,7 @@ module "gke" {
       auto_repair        = true
       auto_upgrade       = true
       spot               = true
-    },
+    }, local.pool_size),
   ]
 
   node_pools_labels = {

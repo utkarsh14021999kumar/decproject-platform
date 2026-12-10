@@ -17,3 +17,13 @@ About 8 vCPUs when running; quota is checked in Phase 2 pre-flight.
   no authorized CIDRs; control-plane range 172.16.0.0/28; maintenance window daily 20:30 UTC (02:00 IST).
 - App pool taint workload=app:NoSchedule; application manifests need the matching toleration (Phase 2).
 - Node pool initial_node_count is ignored by the module itself (lifecycle), so pause/resume never replaces pools.
+
+## Amendment 2 (2026-12-10, Module 1.9, ticket #20): DEV power switch
+
+DEV must cost close to nothing when nobody works on it. `dev_paused` in
+`environments/dev/power-switch.tf` (changed only through a PR, browser edit allowed) sizes both node pools:
+- `true`: 0 nodes per pool. No node VMs, boot disks or per-VM NAT charges. Control plane (one zonal cluster,
+  covered by the GKE free tier), VPC, firewall, router/NAT, registry, IAM and state are kept.
+- `false`: fixed 1 node per pool (system e2-medium, app Spot e2-standard-2).
+DEV pools therefore use a fixed size instead of autoscaling (deterministic cost and verification); autoscaling
+remains the design for UAT/PROD. The apply pipeline's Verify job expects 0 node VMs when paused, 2 when running.
