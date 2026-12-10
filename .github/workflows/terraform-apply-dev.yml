@@ -1,9 +1,13 @@
 name: terraform-apply-dev
-# Module 1.9: deploy DEV from main only (ADR-0011).
-#   1 Plan   - dec-tf-plan (read-only, no state lock) publishes the change set + fingerprint for review
-#   2 Apply  - environment "dev" (one approval); dec-tf-deployer re-plans with the state lock, must match
-#              the reviewed fingerprint exactly, then applies that saved plan
-#   3 Verify - dec-tf-plan checks the result independently (read-only)
+# Module 1.9: deploy DEV from main only (ADR-0011). Humans only review the plan and approve "dev";
+# everything else - plan, apply, verification, convergence check, records, failure diagnosis - is automatic.
+#   1 Plan     - dec-tf-plan (read-only, no lock): change set + fingerprint in the run summary
+#   2 Apply    - environment "dev" (approval): dec-tf-deployer re-plans with the lock, must match the
+#                reviewed fingerprint, then applies that saved plan
+#   3 Verify   - dec-tf-plan: cluster settings (ADR-0008), node pools, node VMs, registry
+#   4 Converge - dec-tf-plan: a fresh plan must say "No changes" (idempotency, no perpetual diff)
+#   5 Record   - result commented on the merged PR (audit trail)
+#   X Diagnose - only on failure: state vs. cloud inventory, opens a [deploy-failure] issue
 # The binary plan file is never uploaded: this repository is public.
 on:
   push:
@@ -29,6 +33,7 @@ env:
   TF_DIR: platform-infra/terraform/environments/dev
   CLUSTER: dec-dev-gke
   ZONE: asia-south1-a
+  REGISTRY: dec-dev-docker
 
 jobs:
   plan:
@@ -152,6 +157,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate via WIF as the read-only plan identity
@@ -160,18 +168,168 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_PLAN_SA }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
-      - name: Cluster RUNNING, node pools RUNNING, registry present
-        env:
-          PROJECT: ${{ vars.GCP_PROJECT_ID }}
-          REGION: ${{ vars.GCP_REGION }}
+      - name: Cluster, node pools, node VMs and registry match the design
         run: |
           set -euo pipefail
-          S=$(gcloud container clusters describe "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format='value(status)')
-          echo "cluster $CLUSTER: $S"
-          if [ "$S" != "RUNNING" ]; then echo "::error::cluster not RUNNING"; exit 1; fi
-          gcloud container node-pools list --cluster "$CLUSTER" --zone "$ZONE" --project "$PROJECT" \
-            --format='table(name,status,config.machineType,config.spot,autoscaling.minNodeCount,autoscaling.maxNodeCount)'
-          BAD=$(gcloud container node-pools list --cluster "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format='value(status)' | grep -vc '^RUNNING$' || true)
-          if [ "$BAD" != "0" ]; then echo "::error::$BAD node pool(s) not RUNNING"; exit 1; fi
-          gcloud artifacts repositories describe dec-dev-docker --location "$REGION" --project "$PROJECT" --format='value(name)'
+          FAILS=0
+          check() { # check <name> <actual> <expected>
+            if [ "$2" = "$3" ]; then echo "PASS  $1 = $2"; else echo "FAIL  $1 = $2 (expected $3)"; FAILS=$((FAILS + 1)); fi
+          }
+          C=$(gcloud container clusters describe "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format=json)
+          check "cluster status"        "$(jq -r '.status' <<<"$C")" RUNNING
+          check "private nodes"         "$(jq -r '(.privateClusterConfig.enablePrivateNodes // .networkConfig.defaultEnablePrivateNodes // false)' <<<"$C")" true
+          check "no public IP endpoint" "$(jq -r '((.privateClusterConfig.enablePrivateEndpoint // false) or (.controlPlaneEndpointsConfig.ipEndpointsConfig.enablePublicEndpoint == false))' <<<"$C")" true
+          check "DNS endpoint (IAM)"    "$(jq -r '.controlPlaneEndpointsConfig.dnsEndpointConfig.allowExternalTraffic // false' <<<"$C")" true
+          check "Dataplane V2"          "$(jq -r '.networkConfig.datapathProvider // "-"' <<<"$C")" ADVANCED_DATAPATH
+          check "release channel"       "$(jq -r '.releaseChannel.channel // "-"' <<<"$C")" REGULAR
+          check "Gateway API"           "$(jq -r '.networkConfig.gatewayApiConfig.channel // "-"' <<<"$C")" CHANNEL_STANDARD
+          check "workload identity"     "$(jq -r '.workloadIdentityConfig.workloadPool // "-"' <<<"$C")" "$PROJECT.svc.id.goog"
+          NP=$(gcloud container node-pools list --cluster "$CLUSTER" --zone "$ZONE" --project "$PROJECT" --format=json)
+          jq -r '.[] | "      pool \(.name): \(.status) \(.config.machineType) spot=\(.config.spot // false) min=\(.autoscaling.minNodeCount // "-") max=\(.autoscaling.maxNodeCount // "-")"' <<<"$NP"
+          check "node pools"            "$(jq 'length' <<<"$NP")" 2
+          check "pools not RUNNING"     "$(jq '[.[] | select(.status != "RUNNING")] | length' <<<"$NP")" 0
+          check "Spot pool with taint"  "$(jq '[.[] | select((.config.spot // false) and ([.config.taints[]? | .key] | index("workload")))] | length' <<<"$NP")" 1
+          VM=$(gcloud compute instances list --project "$PROJECT" --filter="labels.goog-k8s-cluster-name=$CLUSTER" --format=json)
+          jq -r '.[] | "      node VM \(.name): \(.status) \(.machineType | split("/") | last) \(.scheduling.provisioningModel // "STANDARD")"' <<<"$VM"
+          check "node VMs RUNNING (>=2)" "$(jq '([.[] | select(.status == "RUNNING")] | length) >= 2' <<<"$VM")" true
+          R=$(gcloud artifacts repositories describe "$REGISTRY" --location "$REGION" --project "$PROJECT" --format=json)
+          check "registry format"       "$(jq -r '.format' <<<"$R")" DOCKER
+          check "immutable tags"        "$(jq -r '.dockerConfig.immutableTags // false' <<<"$R")" true
+          if [ "$FAILS" -ne 0 ]; then echo "::error::$FAILS verification check(s) failed"; exit 1; fi
           echo "PASS: DEV verified"
+
+  converge:
+    name: "4 Converge DEV (fresh plan = No changes)"
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Authenticate via WIF as the read-only plan identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - name: terraform init (GCS backend, committed lock file)
+        run: terraform -chdir="$TF_DIR" init -lockfile=readonly -input=false -no-color
+      - name: A fresh plan must show No changes
+        run: |
+          set -euo pipefail
+          rc=0
+          terraform -chdir="$TF_DIR" plan -lock=false -input=false -no-color -detailed-exitcode > plan.log 2>&1 || rc=$?
+          case "$rc" in
+            0) grep -E '^No changes' plan.log; echo "PASS: DEV converged - code and cloud match" ;;
+            2) grep -E '^  # |^Plan:' plan.log || true
+               echo "::error::Not converged: a fresh plan still has changes right after apply (perpetual diff or drift)"; exit 1 ;;
+            *) cat plan.log; echo "::error::terraform plan failed (exit $rc)"; exit 1 ;;
+          esac
+
+  record:
+    name: "5 Record result on the PR"
+    needs: [plan, apply, verify, converge]
+    if: always() && github.event_name == 'push' && needs.apply.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Comment the deployment result on the merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
+          R_PLAN: ${{ needs.plan.result }}
+          R_APPLY: ${{ needs.apply.result }}
+          R_VERIFY: ${{ needs.verify.result }}
+          R_CONVERGE: ${{ needs.converge.result }}
+          FP: ${{ needs.plan.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          PR=$(head -1 <<<"$MSG" | grep -oE '\(#[0-9]+\)$' | tr -dc '0-9' || true)
+          if [ -z "$PR" ]; then echo "No PR number in the commit title - nothing to record."; exit 0; fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ "$R_APPLY" = success ] && [ "$R_VERIFY" = success ] && [ "$R_CONVERGE" = success ]; then OUT="DEPLOYED and verified"; else OUT="NOT completed - see the [deploy-failure] issue"; fi
+          {
+            echo "### DEV deployment: $OUT"
+            echo "Run: $RUN_URL - commit ${GITHUB_SHA:0:7} - reviewed fingerprint \`${FP:0:12}\`"
+            echo
+            echo "| Plan | Apply (approved) | Verify | Converge |"
+            echo "|---|---|---|---|"
+            echo "| $R_PLAN | $R_APPLY | $R_VERIFY | $R_CONVERGE |"
+          } > record.md
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file record.md
+
+  diagnose:
+    name: "X Diagnose failure (dec-tf-plan, read-only)"
+    needs: [plan, apply, verify, converge]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+      issues: write
+    env:
+      PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Authenticate via WIF as the read-only plan identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Collect state vs. cloud inventory and open a [deploy-failure] issue
+        run: |
+          set -uo pipefail
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          terraform -chdir="$TF_DIR" init -lockfile=readonly -input=false -no-color > /dev/null 2>&1
+          {
+            echo "Automatic report from $RUN_URL (commit ${GITHUB_SHA:0:7}, event $GITHUB_EVENT_NAME)."
+            echo
+            echo "### Failed jobs and error lines"
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure") | "\(.id) \(.name)"' |
+            while read -r JID JNAME; do
+              echo "**$JNAME**"
+              echo '```'
+              gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$JID/logs" 2>/dev/null | sed 's/^[^ ]*Z //' | grep -E -A4 '^Error|::error' | head -40 || echo "(log not available yet - open the run)"
+              echo '```'
+            done
+            echo
+            echo "### Terraform state (resource addresses)"
+            echo '```'
+            terraform -chdir="$TF_DIR" state list 2>&1 | grep -v '^data\.' || true
+            echo '```'
+            echo
+            echo "### Cloud inventory (project $PROJECT)"
+            echo '```'
+            echo "networks:      $(gcloud compute networks list --project "$PROJECT" --format='value(name)' | grep -v '^default$' | xargs)"
+            echo "subnets:       $(gcloud compute networks subnets list --project "$PROJECT" --filter='network~dec-dev' --format='value(name)' | xargs)"
+            echo "firewall:      $(gcloud compute firewall-rules list --project "$PROJECT" --filter='network~dec-dev' --format='value(name)' | xargs)"
+            echo "routers:       $(gcloud compute routers list --project "$PROJECT" --format='value(name)' | xargs)"
+            echo "clusters:      $(gcloud container clusters list --project "$PROJECT" --format='value(name,status)' | xargs)"
+            echo "registries:    $(gcloud artifacts repositories list --project "$PROJECT" --format='value(name)' | xargs)"
+            echo "service accts: $(gcloud iam service-accounts list --project "$PROJECT" --filter='email~^dec-dev' --format='value(email)' | xargs)"
+            echo '```'
+            echo
+            echo "### Runbook"
+            echo "1. Never re-run the failed apply job: the reviewed fingerprint no longer matches reality."
+            echo "2. Compare the two lists. An object in the cloud but not in the state is an orphan (P-DEC-11): adopt it with an \`import\` block in a PR."
+            echo "3. A 403 'API ... has not been used / disabled' right after enabling an API is propagation (P-DEC-10): start a fresh run (Actions > terraform-apply-dev > Run workflow) and review the new plan."
+            echo "4. Anything else: fix in code through a PR. No manual changes in the console."
+          } > report.md
+          cat report.md
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "[deploy-failure] DEV apply run $GITHUB_RUN_ID" --body-file report.md
