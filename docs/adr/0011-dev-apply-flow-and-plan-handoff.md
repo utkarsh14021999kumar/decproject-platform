@@ -56,3 +56,11 @@ earlier in Module 1.9 are retired. A failed apply job is never re-run; a fresh r
 Lessons: P-DEC-10 (API enablement propagates after Terraform reports it done: first apply in a new project can
 fail with SERVICE_DISABLED); P-DEC-11 (a create whose operation poll fails can leave an orphan in the cloud that is
 not in state; adopt it with an `import` block via PR). Follow-up for UAT/PROD: enable APIs in an earlier layer.
+
+## Amendment 2 (2026-12-10, Module 1.9, ticket #20): plans expire after 4 hours
+
+Run 47039434879 was started on 2026-12-03 and approved on 2026-12-10. The fingerprint matched (nothing had
+changed on main), but the reviewed plan described a week-old world and the apply failed with 409 on the VPC
+(no resource changed). Lesson P-DEC-12: a review goes stale. The apply job now refuses any plan made more than
+4 hours before approval, before authenticating; the approver starts a fresh run instead. Stale runs are
+rejected in the review dialog, never approved.
