@@ -34,3 +34,33 @@ DEV holds no secrets today, but later modules will (the deployer already holds s
 - The deployer plans a second time (about one extra minute).
 - Any change between review and approval (manual drift, another run) fails the apply safely; re-run and re-review.
 - GitHub keeps only one pending run per concurrency group: a newer run replaces an older waiting one.
+
+## Amendment 1 (2026-12-10, Module 1.9, ticket #20): everything after approval is automatic
+
+Human touchpoints in DEV delivery are exactly:
+1. Write code on a branch, commit, push, open the PR.
+2. Read the PR plan comment; merge when the required checks pass.
+3. Review the run's plan summary; approve (or reject) environment `dev`.
+4. Read the result: run summary, PR record comment, or an automatically opened issue.
+
+Everything else runs in workflows:
+- PR (`terraform-pr.yml`): change set including imports, and fingerprint stability (two plans, same fingerprint).
+- Apply run (`terraform-apply-dev.yml`): 3 Verify (ADR-0008 settings, node pools, node VMs, registry),
+  4 Converge (a fresh plan must show No changes), 5 Record (result commented on the merged PR),
+  X Diagnose (on failure: state vs. cloud inventory plus runbook in a `[deploy-failure]` issue).
+- Daily drift detection (`terraform-drift-dev.yml`): one `[drift] DEV` issue, closed automatically when clean.
+
+Operator terminal use is limited to the ADR-0010 bootstrap exceptions. The local plans and gcloud checks used
+earlier in Module 1.9 are retired. A failed apply job is never re-run; a fresh run is reviewed and approved.
+
+Lessons: P-DEC-10 (API enablement propagates after Terraform reports it done: first apply in a new project can
+fail with SERVICE_DISABLED); P-DEC-11 (a create whose operation poll fails can leave an orphan in the cloud that is
+not in state; adopt it with an `import` block via PR). Follow-up for UAT/PROD: enable APIs in an earlier layer.
+
+## Amendment 2 (2026-12-10, Module 1.9, ticket #20): plans expire after 4 hours
+
+Run 47039434879 was started on 2026-12-03 and approved on 2026-12-10. The fingerprint matched (nothing had
+changed on main), but the reviewed plan described a week-old world and the apply failed with 409 on the VPC
+(no resource changed). Lesson P-DEC-12: a review goes stale. The apply job now refuses any plan made more than
+4 hours before approval, before authenticating; the approver starts a fresh run instead. Stale runs are
+rejected in the review dialog, never approved.

@@ -1,0 +1,74 @@
+name: terraform-drift-dev
+# Module 1.9: daily drift detection for DEV (read-only). Nobody runs a plan by hand to "check":
+# drift or a failing plan opens (or updates) one "[drift] DEV" issue; a clean plan closes it.
+on:
+  schedule:
+    - cron: "47 3 * * *" # 09:17 IST daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Own group: must never queue behind (or replace) a DEV apply waiting for approval.
+concurrency:
+  group: terraform-drift-dev
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.1"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_DIR: platform-infra/terraform/environments/dev
+  ISSUE_TITLE: "[drift] DEV"
+
+jobs:
+  drift:
+    name: "Drift check DEV (dec-tf-plan, read-only)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: Authenticate via WIF as the read-only plan identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PLAN_SA }}
+      - name: terraform init (GCS backend, committed lock file)
+        run: terraform -chdir="$TF_DIR" init -lockfile=readonly -input=false -no-color
+      - name: Plan and report drift as an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          rc=0
+          terraform -chdir="$TF_DIR" plan -lock=false -input=false -no-color -detailed-exitcode > plan.log 2>&1 || rc=$?
+          ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$ISSUE_TITLE\"" --json number,title \
+                  --jq ".[] | select(.title == \"$ISSUE_TITLE\") | .number" | head -1)
+          if [ "$rc" -eq 0 ]; then
+            echo "PASS: no drift - code and cloud match"
+            if [ -n "$ISSUE" ]; then gh issue close "$ISSUE" --repo "$GITHUB_REPOSITORY" --comment "Resolved: no drift in $RUN_URL"; fi
+            exit 0
+          fi
+          {
+            if [ "$rc" -eq 2 ]; then echo "### DEV differs from main ($(date -u +%F))"; else echo "### DEV drift check could not plan (exit $rc)"; fi
+            echo "Run: $RUN_URL - commit ${GITHUB_SHA:0:7}"
+            echo
+            echo '```'
+            grep -E '^  # |^Plan:|^Error' plan.log | head -80 || true
+            echo '```'
+            echo "Fix through a PR: either change the code to accept the change, or let the next reviewed apply restore the code's state. No manual console changes."
+          } > drift.md
+          cat drift.md
+          if [ -n "$ISSUE" ]; then gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file drift.md
+          else gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body-file drift.md; fi
+          echo "::error::DEV is not in the state described by main - see issue \"$ISSUE_TITLE\""
+          exit 1
